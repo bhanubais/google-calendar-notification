@@ -22,6 +22,13 @@ DESCRIPTION
     SQLite database inside the installation's data/ folder.
 
 COMMANDS
+    setup [--reset]
+        Run the interactive one-time Google OAuth setup wizard. Opens the
+        exact Google Cloud Console pages inside your chosen Chrome profile
+        and guides you through creating a Desktop App OAuth Client, or lets
+        you paste a Client ID & Secret / import a JSON file. Saved in SQLite.
+        (Also launches automatically on your first 'gcallbell add'.)
+
     list
         Show all configured calendars with their friendly ID, name,
         description, added date/time, and publish status.
@@ -31,10 +38,11 @@ COMMANDS
         Google account, reminder defaults, sync status, and upcoming events.
 
     add [url_or_id] [--id <custom-id>] [--reauth] [--fallback <minutes>]
-        Add a Google Calendar or public .ics feed.
+        Add one or more Google Calendars, or a public .ics feed.
         - For Google Calendars: lists detected Chrome profiles and their
           email addresses so you can choose the exact Chrome profile to open
-          for Google OAuth sign-in, then lets you select a calendar.
+          for Google OAuth sign-in, then lets you select one or multiple
+          calendars at once (e.g. 1, 1,3, 1-3, or 'all').
         - Automatically generates a short, friendly ID (e.g. 'work-meetings',
           or 'work-meetings-1' on duplicate titles) unless --id is given.
         - Automatically asks if you want to publish changes right away.
@@ -44,15 +52,16 @@ COMMANDS
         Automatically asks if you want to publish changes right away.
 
     publish
-        Commit pending additions/removals, update the Windows Task Scheduler
-        startup entry ('GCallBellWatcher') to point to the current folder,
-        and start/restart the silent background watcher immediately.
+        Commit pending additions/removals, update the Windows user startup
+        entry ('GCallBellWatcher' in HKCU Run, no admin required) to point
+        to the current folder, and start/restart the silent background watcher
+        immediately.
 
     unpublish
         Cleanly remove gcallbell from Windows OS startup by stopping any
-        running background watcher process and deleting the 'GCallBellWatcher'
-        Windows Scheduled Task. Keeps your local folder and SQLite database
-        intact.
+        running background watcher process and removing the 'GCallBellWatcher'
+        Windows startup entry (and any legacy scheduled task). Keeps your
+        local folder and SQLite database intact.
 
     status
         Show whether the background watcher is running, Windows startup task
@@ -83,7 +92,13 @@ OPTIONS
     --yes, -y
         (remove) Skip the removal confirmation prompt.
 
+    --reset
+        (setup) Reconfigure or replace the saved Google OAuth client.
+
 EXAMPLES
+    gcallbell setup
+        Run the guided one-time Google OAuth client wizard.
+
     gcallbell add
         Pick a Chrome profile/email, sign in with Google, and choose a calendar.
 

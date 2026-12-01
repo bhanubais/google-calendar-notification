@@ -1,7 +1,6 @@
 """Unit tests for Windows notifier formatting and scheduler OS lifecycle."""
 
 from datetime import datetime, timezone
-from types import SimpleNamespace
 
 from gcallbell import notifier, scheduler
 from gcallbell.db import Database
@@ -58,20 +57,55 @@ def test_send_event_notification_escapes_xml(monkeypatch):
 
 
 def test_publish_and_unpublish_os_commands(tmp_path, monkeypatch):
-    calls = []
+    reg_store = {}
 
-    def fake_run(cmd, **_kwargs):
-        calls.append(cmd)
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+    class FakeKey:
+        def __enter__(self):
+            return self
 
-    monkeypatch.setattr(scheduler.subprocess, "run", fake_run)
+        def __exit__(self, *_args):
+            pass
+
+    class FakeWinreg:
+        HKEY_CURRENT_USER = object()
+        KEY_READ = 1
+        KEY_SET_VALUE = 2
+        REG_SZ = 1
+
+        @staticmethod
+        def CreateKeyEx(_root, _subkey, _res, _access):
+            return FakeKey()
+
+        @staticmethod
+        def OpenKey(_root, _subkey, _res, _access):
+            return FakeKey()
+
+        @staticmethod
+        def SetValueEx(_key, name, _res, _type, value):
+            reg_store[name] = value
+
+        @staticmethod
+        def QueryValueEx(_key, name):
+            if name not in reg_store:
+                raise FileNotFoundError(name)
+            return (reg_store[name], 1)
+
+        @staticmethod
+        def DeleteValue(_key, name):
+            if name not in reg_store:
+                raise FileNotFoundError(name)
+            del reg_store[name]
+
+    monkeypatch.setattr(scheduler, "winreg", FakeWinreg)
+    monkeypatch.setattr(scheduler, "is_scheduled_task_installed", lambda: False)
     monkeypatch.setattr(scheduler, "start_watcher_background", lambda _root: 5555)
     monkeypatch.setattr(scheduler, "stop_watcher_process", lambda _root: True)
 
     pub_res = scheduler.publish_to_os(tmp_path)
     assert pub_res["task_installed"] is True
     assert pub_res["watcher_pid"] == 5555
-    assert any(cmd[0] == "schtasks" and "/Create" in cmd for cmd in calls)
+    assert scheduler.TASK_NAME in reg_store
+    assert scheduler.is_startup_entry_installed() is True
 
     with Database(tmp_path / "test.db") as db:
         db.set_meta("watcher_pid", "5555")
@@ -79,4 +113,4 @@ def test_publish_and_unpublish_os_commands(tmp_path, monkeypatch):
         assert unpub_res["process_stopped"] is True
         assert unpub_res["task_removed"] is True
         assert db.get_meta("watcher_pid") == ""
-        assert any(cmd[0] == "schtasks" and "/Delete" in cmd for cmd in calls)
+        assert scheduler.TASK_NAME not in reg_store

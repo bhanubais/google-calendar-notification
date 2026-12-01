@@ -9,10 +9,16 @@ import sys
 from pathlib import Path
 from typing import Any
 
+if os.name == "nt":
+    import winreg
+else:
+    winreg = None  # type: ignore[assignment]
+
 from gcallbell.db import Database
 from gcallbell.paths import get_pid_path
 
 TASK_NAME = "GCallBellWatcher"
+_RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 _DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 
@@ -106,8 +112,46 @@ def stop_watcher_process(project_root: Path) -> bool:
     return stopped
 
 
+def is_startup_entry_installed() -> bool:
+    """Return True if the HKCU Windows Run startup entry exists."""
+    if os.name != "nt" or winreg is None:
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY_PATH, 0, winreg.KEY_READ) as key:
+            winreg.QueryValueEx(key, TASK_NAME)
+            return True
+    except OSError:
+        return False
+
+
+def install_startup_entry(project_root: Path, python_exe: Path) -> str:
+    """Register gcallbell watcher in the current user's Windows Startup Run key (no admin needed)."""
+    if os.name != "nt" or winreg is None:
+        return "Startup registration skipped (non-Windows OS)."
+    cmd = f'"{python_exe}" -m gcallbell.watcher --home "{project_root}"'
+    with winreg.CreateKeyEx(
+        winreg.HKEY_CURRENT_USER, _RUN_KEY_PATH, 0, winreg.KEY_SET_VALUE
+    ) as key:
+        winreg.SetValueEx(key, TASK_NAME, 0, winreg.REG_SZ, cmd)
+    return f"Windows startup entry '{TASK_NAME}' updated (HKCU Run, no admin required)."
+
+
+def remove_startup_entry() -> bool:
+    """Remove the HKCU Windows Run startup entry if present. Returns True if removed."""
+    if os.name != "nt" or winreg is None:
+        return False
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, _RUN_KEY_PATH, 0, winreg.KEY_SET_VALUE
+        ) as key:
+            winreg.DeleteValue(key, TASK_NAME)
+            return True
+    except FileNotFoundError:
+        return False
+
+
 def is_scheduled_task_installed() -> bool:
-    """Return True if the GCallBellWatcher scheduled task exists in Windows."""
+    """Return True if a legacy GCallBellWatcher scheduled task exists in Windows."""
     if os.name != "nt":
         return False
     res = subprocess.run(
@@ -138,7 +182,7 @@ def start_watcher_background(project_root: Path) -> int:
 
 
 def publish_to_os(project_root: Path) -> dict[str, Any]:
-    """Register/update the Windows Task Scheduler logon task and restart the watcher."""
+    """Register/update the Windows logon startup entry and restart the watcher."""
     stop_watcher_process(project_root)
 
     python_exe = find_silent_python(project_root)
@@ -146,31 +190,11 @@ def publish_to_os(project_root: Path) -> dict[str, Any]:
     task_message = ""
 
     if os.name == "nt":
-        task_cmd = f'"{python_exe}" -m gcallbell.watcher --home "{project_root}"'
-        res = subprocess.run(
-            [
-                "schtasks",
-                "/Create",
-                "/TN",
-                TASK_NAME,
-                "/TR",
-                task_cmd,
-                "/SC",
-                "ONLOGON",
-                "/RL",
-                "LIMITED",
-                "/F",
-            ],
-            capture_output=True,
-            text=True,
-            creationflags=_CREATE_NO_WINDOW,
-        )
-        if res.returncode == 0:
+        try:
+            task_message = install_startup_entry(project_root, python_exe)
             task_installed = True
-            task_message = f"Windows scheduled task '{TASK_NAME}' updated for logon startup."
-        else:
-            detail = (res.stderr or res.stdout or "Unknown schtasks error").strip()
-            task_message = f"Could not register Windows logon task ({detail})."
+        except OSError as exc:
+            task_message = f"Could not register Windows startup entry ({exc})."
 
     new_pid = start_watcher_background(project_root)
     return {
@@ -182,12 +206,16 @@ def publish_to_os(project_root: Path) -> dict[str, Any]:
 
 
 def unpublish_from_os(project_root: Path, db: Database | None = None) -> dict[str, Any]:
-    """Stop the background watcher and remove the Windows scheduled task cleanly."""
+    """Stop the background watcher and remove Windows startup registration cleanly."""
     process_stopped = stop_watcher_process(project_root)
 
+    reg_removed = remove_startup_entry()
     task_removed = False
     task_existed = is_scheduled_task_installed()
-    task_message = "No Windows scheduled task was registered."
+
+    messages: list[str] = []
+    if reg_removed:
+        messages.append(f"Removed Windows startup entry '{TASK_NAME}'.")
 
     if os.name == "nt" and task_existed:
         res = subprocess.run(
@@ -198,28 +226,32 @@ def unpublish_from_os(project_root: Path, db: Database | None = None) -> dict[st
         )
         if res.returncode == 0:
             task_removed = True
-            task_message = f"Removed Windows scheduled task '{TASK_NAME}'."
+            messages.append(f"Removed Windows scheduled task '{TASK_NAME}'.")
         else:
             detail = (res.stderr or res.stdout or "Unknown error").strip()
-            task_message = f"Failed to remove scheduled task '{TASK_NAME}': {detail}"
+            messages.append(f"Failed to remove scheduled task '{TASK_NAME}': {detail}")
+
+    if not messages:
+        messages.append("No Windows startup entry was registered.")
 
     if db is not None:
         db.set_meta("watcher_pid", "")
 
     return {
         "process_stopped": process_stopped,
-        "task_existed": task_existed,
-        "task_removed": task_removed,
-        "task_message": task_message,
+        "task_existed": reg_removed or task_existed,
+        "task_removed": reg_removed or task_removed,
+        "task_message": " ".join(messages),
     }
 
 
 def get_watcher_status(project_root: Path) -> dict[str, Any]:
-    """Return current OS watcher process and scheduled task status."""
+    """Return current OS watcher process and Windows startup status."""
     pid = read_running_watcher_pid(project_root)
+    startup_installed = is_startup_entry_installed() or is_scheduled_task_installed()
     return {
         "running": pid is not None,
         "pid": pid,
-        "task_installed": is_scheduled_task_installed(),
+        "task_installed": startup_installed,
         "task_name": TASK_NAME,
     }

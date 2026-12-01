@@ -20,6 +20,7 @@ from gcallbell.google_cal import (
     get_valid_credentials,
     is_ics_url,
     list_remote_google_calendars,
+    load_oauth_client_config,
 )
 from gcallbell.manual import get_manual_text
 from gcallbell.notifier import send_test_notification
@@ -30,6 +31,7 @@ from gcallbell.paths import (
     get_project_root,
 )
 from gcallbell.scheduler import get_watcher_status, publish_to_os, unpublish_from_os
+from gcallbell.setup_wizard import run_oauth_setup_wizard
 from gcallbell.slug import generate_friendly_id, validate_custom_id
 
 
@@ -132,28 +134,88 @@ def _choose_chrome_profile(
         output_fn(f"Please enter a number between 1 and {fallback_idx}.")
 
 
-def _choose_remote_calendar(
+def _parse_selection_indices(raw: str, total: int) -> list[int]:
+    """Parse user selection like '1', '1,3', '1-3', or 'all' into 0-based unique indices."""
+    text = raw.strip().lower()
+    if not text:
+        raise ValueError("Selection cannot be empty.")
+    if text in ("all", "*"):
+        return list(range(total))
+
+    indices: list[int] = []
+    seen: set[int] = set()
+    for part in text.replace(" ", ",").split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if "-" in token:
+            bounds = token.split("-", 1)
+            if len(bounds) != 2 or not bounds[0].isdigit() or not bounds[1].isdigit():
+                raise ValueError(f"Invalid range '{token}'.")
+            start, end = int(bounds[0]), int(bounds[1])
+            if start < 1 or end > total or start > end:
+                raise ValueError(f"Range '{token}' must be within 1-{total}.")
+            for num in range(start, end + 1):
+                idx = num - 1
+                if idx not in seen:
+                    seen.add(idx)
+                    indices.append(idx)
+        elif token.isdigit():
+            num = int(token)
+            if num < 1 or num > total:
+                raise ValueError(f"Choice '{num}' must be between 1 and {total}.")
+            idx = num - 1
+            if idx not in seen:
+                seen.add(idx)
+                indices.append(idx)
+        else:
+            raise ValueError(f"Unrecognized selection '{token}'.")
+
+    if not indices:
+        raise ValueError("Please select at least one calendar.")
+    return indices
+
+
+def _choose_remote_calendars(
     calendars: list[RemoteCalendarInfo],
     input_fn: InputFn,
     output_fn: OutputFn,
-) -> RemoteCalendarInfo:
+    already_added_refs: set[str] | None = None,
+    allow_multiple: bool = True,
+) -> list[RemoteCalendarInfo]:
     output_fn("\nAvailable Google Calendars:")
+    added_refs = already_added_refs or set()
     for idx, cal in enumerate(calendars, start=1):
-        tag = " (Primary)" if cal.primary else ""
+        tags: list[str] = []
+        if cal.primary:
+            tags.append("Primary")
+        if cal.calendar_ref in added_refs:
+            tags.append("already added")
+        tag_str = f" ({', '.join(tags)})" if tags else ""
         reminders_str = (
             ", ".join(f"{m}m" for m in cal.default_reminders)
             if cal.default_reminders
             else "10m fallback"
         )
-        output_fn(f"  [{idx}] {cal.name}{tag} — reminders: {reminders_str}")
+        output_fn(f"  [{idx}] {cal.name}{tag_str} — reminders: {reminders_str}")
+
+    prompt = (
+        f"Select calendar(s) to add [1-{len(calendars)}] (e.g. 1, 1,3, 1-3, or 'all'): "
+        if allow_multiple
+        else f"Select calendar to add [1-{len(calendars)}]: "
+    )
 
     while True:
-        choice = input_fn(f"Select calendar to add [1-{len(calendars)}]: ").strip()
-        if choice.isdigit():
-            num = int(choice)
-            if 1 <= num <= len(calendars):
-                return calendars[num - 1]
-        output_fn(f"Please enter a number between 1 and {len(calendars)}.")
+        choice = input_fn(prompt).strip()
+        try:
+            indices = _parse_selection_indices(choice, len(calendars))
+        except ValueError as exc:
+            output_fn(f"{exc} Try again.")
+            continue
+        if not allow_multiple and len(indices) > 1:
+            output_fn("Only one calendar can be selected when using --id.")
+            continue
+        return [calendars[i] for i in indices]
 
 
 def cmd_list(db: Database, output_fn: OutputFn = _default_output) -> int:
@@ -328,14 +390,32 @@ def cmd_add(
 
     if creds is None:
         credentials_path = get_credentials_path(project_root)
+        client_config = load_oauth_client_config(db, credentials_path)
+        if client_config is None:
+            client_config = run_oauth_setup_wizard(
+                db,
+                selected_profile=selected_profile,
+                profiles_override=profiles,
+                input_fn=input_fn,
+                output_fn=output_fn,
+            )
+            if client_config is None:
+                return 1
         try:
             account_email, creds = authenticate_google_account(
                 credentials_path=credentials_path,
                 chrome_profile_dir=selected_profile.profile_dir if selected_profile else None,
                 login_hint=(selected_profile.email or None) if selected_profile else None,
+                client_config=client_config,
             )
         except Exception as exc:
             output_fn(f"Error during Google authentication: {exc}")
+            if "access_denied" in str(exc).lower():
+                output_fn(
+                    "Hint: If your Google OAuth app is in 'Testing' mode, add your email under:\n"
+                    "  Google Cloud Console -> Google Auth Platform -> Audience -> Test users\n"
+                    "  (https://console.cloud.google.com/auth/audience)"
+                )
             return 1
 
         db.upsert_account(
@@ -356,46 +436,62 @@ def cmd_add(
         output_fn(f"No calendars found in Google account {account_email}.")
         return 1
 
-    target_cal: RemoteCalendarInfo | None = None
+    selected_cals: list[RemoteCalendarInfo] = []
     if url_or_id:
         extracted = extract_calendar_id_from_url(url_or_id)
         for rc in remote_calendars:
             if rc.calendar_ref.lower() == extracted.lower() or rc.name.lower() == extracted.lower():
-                target_cal = rc
+                selected_cals = [rc]
                 break
-        if target_cal is None:
+        if not selected_cals:
             output_fn(
                 f"Could not find a calendar matching '{url_or_id}' in {account_email}. "
                 "Choose from your available calendars below:"
             )
 
-    if target_cal is None:
-        target_cal = _choose_remote_calendar(remote_calendars, input_fn, output_fn)
-
-    existing_cal = db.find_calendar_by_ref(target_cal.calendar_ref, account_email=account_email)
-    if existing_cal is not None:
-        if existing_cal.status == "pending_remove":
-            db.restore_pending_removal(existing_cal.id)
-            output_fn(f"Restored calendar '{existing_cal.id}' ({existing_cal.name}).")
-            return 0
-        output_fn(
-            f"Calendar '{existing_cal.id}' ({existing_cal.name}) is already added."
+    if not selected_cals:
+        already_refs = {
+            c.calendar_ref
+            for c in db.list_calendars()
+            if c.source_type == "google"
+            and (c.account_email or "").lower() == (account_email or "").lower()
+            and c.status != "pending_remove"
+        }
+        selected_cals = _choose_remote_calendars(
+            remote_calendars,
+            input_fn,
+            output_fn,
+            already_added_refs=already_refs,
+            allow_multiple=not bool(chosen_id),
         )
-        return 0
 
-    final_id = chosen_id or generate_friendly_id(target_cal.name, existing_ids)
-    cal = db.add_calendar(
-        calendar_id=final_id,
-        source_type="google",
-        calendar_ref=target_cal.calendar_ref,
-        name=target_cal.name,
-        description=target_cal.description,
-        account_email=account_email,
-        default_reminders=target_cal.default_reminders,
-        fallback_minutes=fallback_minutes,
-        status="pending_add",
-    )
-    output_fn(f"Added calendar '{cal.id}' ({cal.name}).")
+    for target_cal in selected_cals:
+        existing_cal = db.find_calendar_by_ref(target_cal.calendar_ref, account_email=account_email)
+        if existing_cal is not None:
+            if existing_cal.status == "pending_remove":
+                db.restore_pending_removal(existing_cal.id)
+                output_fn(f"Restored calendar '{existing_cal.id}' ({existing_cal.name}).")
+            else:
+                output_fn(
+                    f"Skipped '{existing_cal.name}' — already added as '{existing_cal.id}'."
+                )
+            continue
+
+        final_id = chosen_id or generate_friendly_id(target_cal.name, existing_ids)
+        existing_ids.append(final_id)
+        cal = db.add_calendar(
+            calendar_id=final_id,
+            source_type="google",
+            calendar_ref=target_cal.calendar_ref,
+            name=target_cal.name,
+            description=target_cal.description,
+            account_email=account_email,
+            default_reminders=target_cal.default_reminders,
+            fallback_minutes=fallback_minutes,
+            status="pending_add",
+        )
+        output_fn(f"Added calendar '{cal.id}' ({cal.name}).")
+
     _prompt_publish_if_needed(db, project_root, input_fn, output_fn)
     return 0
 
@@ -475,6 +571,46 @@ def cmd_unpublish(
     return 0
 
 
+def cmd_setup(
+    db: Database,
+    project_root: Path,
+    reset: bool = False,
+    input_fn: InputFn = _default_input,
+    output_fn: OutputFn = _default_output,
+) -> int:
+    """Run one-time Google OAuth client configuration wizard."""
+    credentials_path = get_credentials_path(project_root)
+    existing = load_oauth_client_config(db, credentials_path)
+    if existing is not None and not reset:
+        if not _prompt_yes_no(
+            "Google OAuth client is already configured. Reconfigure it? [y/N]: ",
+            default=False,
+            input_fn=input_fn,
+            output_fn=output_fn,
+        ):
+            output_fn("Keeping existing Google OAuth client configuration.")
+            return 0
+
+    result = run_oauth_setup_wizard(
+        db,
+        input_fn=input_fn,
+        output_fn=output_fn,
+    )
+    if result is None:
+        return 1
+
+    if _prompt_yes_no(
+        "\nWould you like to add your Google Calendars now? [Y/n]: ",
+        default=True,
+        input_fn=input_fn,
+        output_fn=output_fn,
+    ):
+        return cmd_add(db, project_root, input_fn=input_fn, output_fn=output_fn)
+
+    output_fn("Next step: run 'gcallbell add' whenever you're ready to add calendars.")
+    return 0
+
+
 def cmd_status(
     db: Database,
     project_root: Path,
@@ -487,10 +623,12 @@ def cmd_status(
     pub_ver = db.get_meta("published_version", "0")
     last_sync = db.get_meta("last_sync_at")
     heartbeat = db.get_meta("watcher_heartbeat")
+    oauth_configured = load_oauth_client_config(db, get_credentials_path(project_root)) is not None
 
     lines = [
+        f"OAuth Client:     {'Configured' if oauth_configured else 'Not configured (run gcallbell setup)'}",
         f"Watcher Process:  {'Running (PID ' + str(status['pid']) + ')' if status['running'] else 'Stopped'}",
-        f"Windows Task:     {'Installed (' + status['task_name'] + ')' if status['task_installed'] else 'Not installed'}",
+        f"Windows Startup:  {'Installed (' + status['task_name'] + ')' if status['task_installed'] else 'Not installed'}",
         f"Published Ver:    v{pub_ver}",
         f"Active Calendars: {active_count}",
         f"Pending Changes:  {pending_count}",
@@ -526,6 +664,9 @@ def build_parser() -> argparse.ArgumentParser:
     rem_p = subparsers.add_parser("remove", add_help=False)
     rem_p.add_argument("id")
     rem_p.add_argument("--yes", "-y", action="store_true")
+
+    setup_p = subparsers.add_parser("setup", add_help=False)
+    setup_p.add_argument("--reset", action="store_true")
 
     subparsers.add_parser("publish", add_help=False)
     subparsers.add_parser("unpublish", add_help=False)
@@ -583,6 +724,14 @@ def main(
                 project_root,
                 calendar_id=ns.id,
                 assume_yes=ns.yes,
+                input_fn=input_fn,
+                output_fn=output_fn,
+            )
+        if ns.command == "setup":
+            return cmd_setup(
+                db,
+                project_root,
+                reset=ns.reset,
                 input_fn=input_fn,
                 output_fn=output_fn,
             )

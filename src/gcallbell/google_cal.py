@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import webbrowser
 from dataclasses import dataclass
@@ -74,21 +75,88 @@ def _parse_popup_defaults(entry: dict[str, Any]) -> list[int]:
     return sorted(set(defaults), reverse=True)
 
 
+OAUTH_CLIENT_META_KEY = "oauth_client_json"
+
+
+def build_desktop_client_config(client_id: str, client_secret: str) -> dict[str, Any]:
+    """Build a standard Google Installed/Desktop OAuth client config dictionary."""
+    cid = client_id.strip()
+    csec = client_secret.strip()
+    if not cid or not csec:
+        raise ValueError("Both Client ID and Client Secret are required.")
+    return {
+        "installed": {
+            "client_id": cid,
+            "client_secret": csec,
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "auth_provider_x509_cert_url": "https://www.googleapis.com/oauth2/v1/certs",
+            "redirect_uris": ["http://localhost"],
+        }
+    }
+
+
+def parse_client_config_json(raw_json: str) -> dict[str, Any]:
+    """Validate and normalize a Google OAuth client secrets JSON string."""
+    data = json.loads(raw_json)
+    if not isinstance(data, dict):
+        raise ValueError("Client secrets JSON must be a JSON object.")
+    section = data.get("installed") or data.get("web")
+    if not isinstance(section, dict) or not section.get("client_id") or not section.get("client_secret"):
+        raise ValueError(
+            "Invalid OAuth client JSON: expected an 'installed' (Desktop App) block "
+            "containing 'client_id' and 'client_secret'."
+        )
+    return data
+
+
+def load_oauth_client_config(
+    db: Database | None = None,
+    credentials_path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Resolve OAuth client config from env vars, SQLite meta, or credentials.json."""
+    env_id = os.environ.get("GCALLBELL_CLIENT_ID", "").strip()
+    env_secret = os.environ.get("GCALLBELL_CLIENT_SECRET", "").strip()
+    if env_id and env_secret:
+        return build_desktop_client_config(env_id, env_secret)
+
+    if db is not None:
+        stored = db.get_meta(OAUTH_CLIENT_META_KEY)
+        if stored:
+            try:
+                return parse_client_config_json(stored)
+            except (json.JSONDecodeError, ValueError):
+                pass
+
+    if credentials_path is not None and credentials_path.is_file():
+        return parse_client_config_json(credentials_path.read_text(encoding="utf-8"))
+
+    return None
+
+
+def save_oauth_client_config(db: Database, client_config: dict[str, Any]) -> None:
+    """Persist validated OAuth client config inside the SQLite database."""
+    normalized = parse_client_config_json(json.dumps(client_config))
+    db.set_meta(OAUTH_CLIENT_META_KEY, json.dumps(normalized))
+
+
 def authenticate_google_account(
-    credentials_path: Path,
+    credentials_path: Path | None = None,
     chrome_profile_dir: str | None = None,
     login_hint: str | None = None,
     port: int = 0,
+    client_config: dict[str, Any] | None = None,
 ) -> tuple[str, Credentials]:
     """Run Desktop OAuth flow, optionally in a specific Chrome profile, and return (email, creds)."""
-    if not credentials_path.is_file():
+    if client_config is not None:
+        flow = InstalledAppFlow.from_client_config(client_config, SCOPES)
+    elif credentials_path is not None and credentials_path.is_file():
+        flow = InstalledAppFlow.from_client_secrets_file(str(credentials_path), SCOPES)
+    else:
         raise FileNotFoundError(
-            f"Google OAuth client secrets file not found at: {credentials_path}\n"
-            "Download a Desktop App OAuth client JSON from Google Cloud Console "
-            "and save it there."
+            "Google OAuth client configuration not found. "
+            "Run 'gcallbell setup' to configure it."
         )
-
-    flow = InstalledAppFlow.from_client_secrets_file(str(credentials_path), SCOPES)
 
     browser_key: str | None = None
     if chrome_profile_dir:

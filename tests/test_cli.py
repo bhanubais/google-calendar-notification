@@ -36,6 +36,8 @@ def test_help_and_man_commands(tmp_path, monkeypatch):
 
 
 def test_add_google_calendar_with_chrome_profile_and_auto_publish(tmp_path, monkeypatch):
+    monkeypatch.setenv("GCALLBELL_CLIENT_ID", "test-client-id")
+    monkeypatch.setenv("GCALLBELL_CLIENT_SECRET", "test-client-secret")
     fake_profiles = [
         ChromeProfile(profile_dir="Default", profile_name="Personal", email="me@gmail.com"),
         ChromeProfile(profile_dir="Profile 1", profile_name="Work", email="me@company.com"),
@@ -44,7 +46,13 @@ def test_add_google_calendar_with_chrome_profile_and_auto_publish(tmp_path, monk
 
     creds_used = {}
 
-    def fake_auth(credentials_path, chrome_profile_dir=None, login_hint=None, port=0):  # noqa: ARG001
+    def fake_auth(
+        credentials_path,  # noqa: ARG001
+        chrome_profile_dir=None,
+        login_hint=None,
+        port=0,  # noqa: ARG001
+        client_config=None,  # noqa: ARG001
+    ):
         creds_used["profile_dir"] = chrome_profile_dir
         creds_used["login_hint"] = login_hint
         creds = Credentials(token="tok", refresh_token="ref", client_id="cid", client_secret="sec")
@@ -90,6 +98,56 @@ def test_add_google_calendar_with_chrome_profile_and_auto_publish(tmp_path, monk
     assert code_show == 0
     assert "me@company.com" in out_show
     assert "15 min before" in out_show
+
+
+def test_parse_selection_indices_and_multi_calendar_add(tmp_path, monkeypatch):
+    assert cli._parse_selection_indices("1", 4) == [0]
+    assert cli._parse_selection_indices("1, 3-4", 5) == [0, 2, 3]
+    assert cli._parse_selection_indices("all", 3) == [0, 1, 2]
+
+    monkeypatch.setenv("GCALLBELL_CLIENT_ID", "test-client-id")
+    monkeypatch.setenv("GCALLBELL_CLIENT_SECRET", "test-client-secret")
+    monkeypatch.setattr("gcallbell.cli.discover_chrome_profiles", lambda: [])
+    monkeypatch.setattr(
+        "gcallbell.cli.authenticate_google_account",
+        lambda *_a, **_kw: (
+            "me@company.com",
+            Credentials(token="t", refresh_token="r", client_id="c", client_secret="s"),
+        ),
+    )
+    monkeypatch.setattr(
+        "gcallbell.cli.list_remote_google_calendars",
+        lambda _creds: [
+            RemoteCalendarInfo(
+                calendar_ref="cal-1",
+                name="Team Sync",
+                description="",
+                primary=True,
+                default_reminders=[10],
+            ),
+            RemoteCalendarInfo(
+                calendar_ref="cal-2",
+                name="Team Sync",
+                description="Second team",
+                primary=False,
+                default_reminders=[15],
+            ),
+            RemoteCalendarInfo(
+                calendar_ref="cal-3",
+                name="Holidays",
+                description="",
+                primary=False,
+                default_reminders=[],
+            ),
+        ],
+    )
+
+    # Select 1,2 and decline auto-publish ('n')
+    code, out = _run_cli(["add"], tmp_path, monkeypatch, inputs=["1,2", "n"])
+    assert code == 0
+    assert "Added calendar 'team-sync'" in out
+    assert "Added calendar 'team-sync-1'" in out
+    assert "2 unpublished changes" in out
 
 
 def test_add_ics_decline_publish_then_remove_and_unpublish(tmp_path, monkeypatch):
