@@ -22,6 +22,7 @@ class CalendarEvent:
     location: str = ""
     html_link: str = ""
     meeting_link: str = ""
+    chrome_profile_dir: str = ""
     reminder_minutes: list[int] = field(default_factory=list)
 
 

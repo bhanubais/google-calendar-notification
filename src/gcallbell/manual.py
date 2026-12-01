@@ -31,8 +31,8 @@ COMMANDS
 
     list
         Show all configured calendars with their friendly ID, name,
-        associated email address, description, added date/time, and status,
-        followed by helpful next-step suggestions.
+        associated email address, description, and status, followed by
+        helpful next-step suggestions.
 
     show <id>
         Show detailed configuration for a single calendar, including linked

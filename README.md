@@ -8,7 +8,7 @@ It honors each event's Google Calendar popup reminder timing (or calendar defaul
 
 ## Features
 
-- **Native Windows 11 Toast Notifications**: Shows event title, countdown, calendar name, sound, and quick **Join Meeting** / **Open in Calendar** buttons.
+- **Native Windows 11 Toast Notifications**: Shows event title, countdown, calendar name, sound, and quick **Join Meeting** / **Open in Calendar** buttons that open in the calendar's associated Chrome profile.
 - **Chrome Profile Picker**: Automatically detects your Google Chrome profiles and their email addresses (`Default`, `Profile 1`, etc.) so OAuth opens in the *exact* Google account you choose.
 - **Guided One-Time OAuth Setup**: `gcallbell setup` (also auto-triggered on your first `gcallbell add`) opens Google Cloud Console step-by-step in your chosen Chrome profile and saves the client inside SQLite.
 - **Multi-Calendar & Multi-Account Support**: Select one or multiple calendars at once (`1,3`, `1-3`, or `all`) across multiple Google accounts or public `.ics` URLs.
@@ -94,7 +94,7 @@ gcallbell add "https://example.com/calendar.ics"
 | `gcallbell -help` / `man` | Display the full `man`-style manual |
 | `gcallbell setup [--reset]` | Run (or reconfigure) the guided one-time Google OAuth client wizard |
 | `gcallbell add [url] [--id <id>] [--reauth] [--fallback <min>]` | Authenticate via Chrome profile and add one or more calendars (or `.ics` URL) |
-| `gcallbell list` | List all calendars with ID, name, email, description, added time, and status |
+| `gcallbell list` | List all calendars with ID, name, email, description, and status |
 | `gcallbell show <id>` | Show detailed config, reminder defaults, and next 24h events for `<id>` |
 | `gcallbell remove <id> [<id2> ...] [--yes]` | Confirm and remove one or more calendars, then prompt to publish |
 | `gcallbell publish` | Commit pending changes, update Windows startup entry, and start/restart watcher |

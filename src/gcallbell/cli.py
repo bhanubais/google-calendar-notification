@@ -290,7 +290,6 @@ def cmd_list(db: Database, output_fn: OutputFn = _default_output) -> int:
                 name_display,
                 email_display,
                 desc_display,
-                _format_added_time(cal.added_at),
                 status_label,
             ]
         )
@@ -309,10 +308,10 @@ def cmd_list(db: Database, output_fn: OutputFn = _default_output) -> int:
 
     output_fn(
         format_table(
-            ["ID", "NAME", "EMAIL", "DESCRIPTION", "ADDED", "STATUS"],
+            ["ID", "NAME", "EMAIL", "DESCRIPTION", "STATUS"],
             rows,
             style=style,
-            cell_stylers=[_style_id, None, None, None, None, _style_status],
+            cell_stylers=[_style_id, None, None, None, _style_status],
         )
     )
 

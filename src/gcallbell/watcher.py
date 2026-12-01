@@ -40,8 +40,14 @@ def default_event_fetcher(
         if not calendar.account_email:
             raise RuntimeError(f"Google calendar '{calendar.id}' has no linked account email.")
         creds = get_valid_credentials(db, calendar.account_email)
+        account = db.get_account(calendar.account_email)
+        profile_dir = (account.chrome_profile_dir or "") if account else ""
         events, default_reminders = fetch_google_events(
-            creds, calendar, now, lookahead_hours=lookahead_hours
+            creds,
+            calendar,
+            now,
+            lookahead_hours=lookahead_hours,
+            chrome_profile_dir=profile_dir,
         )
         return events, default_reminders
     if calendar.source_type == "ics":

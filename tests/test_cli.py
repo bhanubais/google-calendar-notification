@@ -251,6 +251,7 @@ def test_list_columns_suggestions_typo_hint_and_multi_remove(tmp_path, monkeypat
     assert "NAME" in out_list
     assert "EMAIL" in out_list
     assert "DESCRIPTION" in out_list
+    assert "ADDED" not in out_list
     assert "bhanu@company.com" in out_list
     assert "(ics feed)" in out_list
     assert "Total: 2 calendars (1 active, 1 pending)" in out_list

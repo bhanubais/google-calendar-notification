@@ -15,10 +15,12 @@ else:
     winreg = None  # type: ignore[assignment]
 
 from gcallbell.db import Database
+from gcallbell.open_url import PROTOCOL_SCHEME
 from gcallbell.paths import get_pid_path
 
 TASK_NAME = "GCallBellWatcher"
 _RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_PROTOCOL_KEY_PATH = rf"Software\Classes\{PROTOCOL_SCHEME}"
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 _DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
 
@@ -150,6 +152,64 @@ def remove_startup_entry() -> bool:
         return False
 
 
+def is_protocol_handler_installed() -> bool:
+    """Return True if the gcallbell-open:// HKCU protocol handler is registered."""
+    if os.name != "nt" or winreg is None:
+        return False
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            rf"{_PROTOCOL_KEY_PATH}\shell\open\command",
+            0,
+            winreg.KEY_READ,
+        ) as key:
+            winreg.QueryValueEx(key, "")
+            return True
+    except OSError:
+        return False
+
+
+def install_protocol_handler(python_exe: Path) -> None:
+    """Register gcallbell-open:// under HKCU\\Software\\Classes (no admin needed)."""
+    if os.name != "nt" or winreg is None:
+        return
+    with winreg.CreateKeyEx(
+        winreg.HKEY_CURRENT_USER, _PROTOCOL_KEY_PATH, 0, winreg.KEY_SET_VALUE
+    ) as root_key:
+        winreg.SetValueEx(root_key, "", 0, winreg.REG_SZ, "URL:gcallbell Open Protocol")
+        winreg.SetValueEx(root_key, "URL Protocol", 0, winreg.REG_SZ, "")
+
+    cmd = f'"{python_exe}" -m gcallbell.open_url "%1"'
+    with winreg.CreateKeyEx(
+        winreg.HKEY_CURRENT_USER,
+        rf"{_PROTOCOL_KEY_PATH}\shell\open\command",
+        0,
+        winreg.KEY_SET_VALUE,
+    ) as cmd_key:
+        winreg.SetValueEx(cmd_key, "", 0, winreg.REG_SZ, cmd)
+
+
+def remove_protocol_handler() -> bool:
+    """Remove the gcallbell-open:// HKCU protocol handler if present."""
+    if os.name != "nt" or winreg is None:
+        return False
+    removed = False
+    for subkey in (
+        rf"{_PROTOCOL_KEY_PATH}\shell\open\command",
+        rf"{_PROTOCOL_KEY_PATH}\shell\open",
+        rf"{_PROTOCOL_KEY_PATH}\shell",
+        _PROTOCOL_KEY_PATH,
+    ):
+        try:
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, subkey)
+            removed = True
+        except FileNotFoundError:
+            continue
+        except OSError:
+            pass
+    return removed
+
+
 def is_scheduled_task_installed() -> bool:
     """Return True if a legacy GCallBellWatcher scheduled task exists in Windows."""
     if os.name != "nt":
@@ -192,6 +252,7 @@ def publish_to_os(project_root: Path) -> dict[str, Any]:
     if os.name == "nt":
         try:
             task_message = install_startup_entry(project_root, python_exe)
+            install_protocol_handler(python_exe)
             task_installed = True
         except OSError as exc:
             task_message = f"Could not register Windows startup entry ({exc})."
@@ -210,12 +271,15 @@ def unpublish_from_os(project_root: Path, db: Database | None = None) -> dict[st
     process_stopped = stop_watcher_process(project_root)
 
     reg_removed = remove_startup_entry()
+    proto_removed = remove_protocol_handler()
     task_removed = False
     task_existed = is_scheduled_task_installed()
 
     messages: list[str] = []
     if reg_removed:
         messages.append(f"Removed Windows startup entry '{TASK_NAME}'.")
+    if proto_removed:
+        messages.append(f"Removed '{PROTOCOL_SCHEME}://' browser protocol handler.")
 
     if os.name == "nt" and task_existed:
         res = subprocess.run(
@@ -239,8 +303,8 @@ def unpublish_from_os(project_root: Path, db: Database | None = None) -> dict[st
 
     return {
         "process_stopped": process_stopped,
-        "task_existed": reg_removed or task_existed,
-        "task_removed": reg_removed or task_removed,
+        "task_existed": reg_removed or proto_removed or task_existed,
+        "task_removed": reg_removed or proto_removed or task_removed,
         "task_message": " ".join(messages),
     }
 

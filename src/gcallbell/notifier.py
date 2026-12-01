@@ -7,7 +7,9 @@ from xml.sax.saxutils import escape
 
 from winotify import Notification, audio
 
+from gcallbell.open_url import build_profile_launch_url
 from gcallbell.reminders import CalendarEvent
+from gcallbell.scheduler import is_protocol_handler_installed
 
 
 def _xml_escape(text: str) -> str:
@@ -33,6 +35,12 @@ def format_countdown(reminder_minutes: int, start_time: datetime) -> str:
     return f"Starts in {hours}h {mins}m ({clock})"
 
 
+def _resolve_launch_url(url: str, chrome_profile_dir: str, use_protocol: bool) -> str:
+    if url and chrome_profile_dir and use_protocol:
+        return build_profile_launch_url(url, chrome_profile_dir)
+    return url
+
+
 def send_event_notification(event: CalendarEvent, reminder_minutes: int) -> None:
     """Display a Windows 11 toast notification for an upcoming calendar event."""
     countdown = format_countdown(reminder_minutes, event.start_time)
@@ -40,7 +48,9 @@ def send_event_notification(event: CalendarEvent, reminder_minutes: int) -> None
     if event.location:
         lines.append(f"Location: {event.location}")
 
-    launch_url = event.meeting_link or event.html_link or ""
+    use_protocol = bool(event.chrome_profile_dir) and is_protocol_handler_installed()
+    raw_launch = event.meeting_link or event.html_link or ""
+    launch_url = _resolve_launch_url(raw_launch, event.chrome_profile_dir, use_protocol)
 
     toast = Notification(
         app_id="Google Calendar Bell",
@@ -52,9 +62,15 @@ def send_event_notification(event: CalendarEvent, reminder_minutes: int) -> None
     toast.set_audio(audio.Default, loop=False)
 
     if event.meeting_link:
-        toast.add_actions(label="Join Meeting", launch=_xml_escape(event.meeting_link))
+        meeting_target = _resolve_launch_url(
+            event.meeting_link, event.chrome_profile_dir, use_protocol
+        )
+        toast.add_actions(label="Join Meeting", launch=_xml_escape(meeting_target))
     if event.html_link and event.html_link != event.meeting_link:
-        toast.add_actions(label="Open in Calendar", launch=_xml_escape(event.html_link))
+        cal_target = _resolve_launch_url(
+            event.html_link, event.chrome_profile_dir, use_protocol
+        )
+        toast.add_actions(label="Open in Calendar", launch=_xml_escape(cal_target))
 
     toast.show()
 

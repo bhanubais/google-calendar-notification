@@ -270,6 +270,7 @@ def fetch_google_events(
     calendar: CalendarRecord,
     now: datetime,
     lookahead_hours: int = 24,
+    chrome_profile_dir: str = "",
 ) -> tuple[list[CalendarEvent], list[int]]:
     """Fetch upcoming events from Google Calendar API for the next `lookahead_hours`."""
     local_tz = now.tzinfo or datetime.now().astimezone().tzinfo
@@ -333,6 +334,7 @@ def fetch_google_events(
                 location=str(item.get("location") or ""),
                 html_link=str(item.get("htmlLink") or ""),
                 meeting_link=_extract_meeting_link(item),
+                chrome_profile_dir=chrome_profile_dir,
                 reminder_minutes=reminder_mins,
             )
         )
