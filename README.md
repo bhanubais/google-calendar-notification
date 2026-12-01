@@ -94,9 +94,9 @@ gcallbell add "https://example.com/calendar.ics"
 | `gcallbell -help` / `man` | Display the full `man`-style manual |
 | `gcallbell setup [--reset]` | Run (or reconfigure) the guided one-time Google OAuth client wizard |
 | `gcallbell add [url] [--id <id>] [--reauth] [--fallback <min>]` | Authenticate via Chrome profile and add one or more calendars (or `.ics` URL) |
-| `gcallbell list` | List all calendars with ID, name, description, added date/time, and status |
+| `gcallbell list` | List all calendars with ID, name, email, description, added time, and status |
 | `gcallbell show <id>` | Show detailed config, reminder defaults, and next 24h events for `<id>` |
-| `gcallbell remove <id> [--yes]` | Confirm and remove a calendar, then prompt to publish |
+| `gcallbell remove <id> [<id2> ...] [--yes]` | Confirm and remove one or more calendars, then prompt to publish |
 | `gcallbell publish` | Commit pending changes, update Windows startup entry, and start/restart watcher |
 | `gcallbell unpublish` | Stop the background watcher and remove `GCallBellWatcher` from Windows startup |
 | `gcallbell status` | Show OAuth status, watcher PID, Windows task status, sync times, and log path |

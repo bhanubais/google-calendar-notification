@@ -54,7 +54,12 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON;")
         if str(self.db_path) != ":memory:":
-            self.conn.execute("PRAGMA journal_mode = WAL;")
+            try:
+                mode_row = self.conn.execute("PRAGMA journal_mode;").fetchone()
+                if not mode_row or str(mode_row[0]).lower() != "wal":
+                    self.conn.execute("PRAGMA journal_mode = WAL;")
+            except sqlite3.OperationalError:
+                pass
         self.init_schema()
 
     def close(self) -> None:
@@ -69,6 +74,12 @@ class Database:
 
     def init_schema(self) -> None:
         """Create tables if they do not already exist."""
+        existing = self.conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' "
+            "AND name IN ('accounts', 'calendars', 'notified_events', 'meta')"
+        ).fetchone()
+        if existing and int(existing[0]) == 4:
+            return
         with self.conn:
             self.conn.executescript(
                 """

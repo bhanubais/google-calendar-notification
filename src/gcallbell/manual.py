@@ -31,7 +31,8 @@ COMMANDS
 
     list
         Show all configured calendars with their friendly ID, name,
-        description, added date/time, and publish status.
+        associated email address, description, added date/time, and status,
+        followed by helpful next-step suggestions.
 
     show <id>
         Show detailed configuration for a single calendar, including linked
@@ -47,9 +48,9 @@ COMMANDS
           or 'work-meetings-1' on duplicate titles) unless --id is given.
         - Automatically asks if you want to publish changes right away.
 
-    remove <id> [--yes]
-        Remove a configured calendar after asking for confirmation.
-        Automatically asks if you want to publish changes right away.
+    remove <id> [<id2> ...] [--yes]
+        Remove one or more configured calendars after asking for
+        confirmation. Automatically asks if you want to publish changes.
 
     publish
         Commit pending additions/removals, update the Windows user startup

@@ -212,3 +212,64 @@ def test_add_ics_decline_publish_then_remove_and_unpublish(tmp_path, monkeypatch
     assert code_unpub == 0
     assert "Stopped running background watcher process." in out_unpub
     assert "Removed Windows scheduled task 'GCallBellWatcher'." in out_unpub
+
+
+def test_list_columns_suggestions_typo_hint_and_multi_remove(tmp_path, monkeypatch):
+    # Empty list shows suggestions
+    code_empty, out_empty = _run_cli(["list"], tmp_path, monkeypatch)
+    assert code_empty == 0
+    assert "Suggestions:" in out_empty
+    assert "gcallbell add" in out_empty
+
+    # Bare gcallbell shows compact overview
+    code_bare, out_bare = _run_cli([], tmp_path, monkeypatch)
+    assert code_bare == 0
+    assert "gcallbell -help" in out_bare
+
+    with Database(get_db_path(tmp_path)) as db:
+        db.add_calendar(
+            calendar_id="work-meetings",
+            source_type="google",
+            calendar_ref="work@company.com",
+            name="Work Meetings",
+            description="Team syncs and reviews",
+            account_email="bhanu@company.com",
+            status="pending_add",
+        )
+        db.add_calendar(
+            calendar_id="holidays",
+            source_type="ics",
+            calendar_ref="https://example.com/holidays.ics",
+            name="Holidays",
+            description="",
+            status="active",
+        )
+
+    code_list, out_list = _run_cli(["list"], tmp_path, monkeypatch)
+    assert code_list == 0
+    assert "ID" in out_list
+    assert "NAME" in out_list
+    assert "EMAIL" in out_list
+    assert "DESCRIPTION" in out_list
+    assert "bhanu@company.com" in out_list
+    assert "(ics feed)" in out_list
+    assert "Total: 2 calendars (1 active, 1 pending)" in out_list
+    assert "Suggestions:" in out_list
+    assert "gcallbell publish" in out_list
+    assert "gcallbell remove <id>" in out_list
+
+    # Typo on show suggests closest match
+    code_typo, out_typo = _run_cli(["show", "work-meeting"], tmp_path, monkeypatch)
+    assert code_typo == 1
+    assert "Did you mean: work-meetings?" in out_typo
+
+    # Multi-remove removes both calendars in one command
+    code_rem, out_rem = _run_cli(
+        ["remove", "work-meetings", "holidays", "--yes"],
+        tmp_path,
+        monkeypatch,
+        inputs=["n"],
+    )
+    assert code_rem == 0
+    assert "Removed unpublished calendar 'work-meetings'." in out_rem
+    assert "Marked 'holidays' for removal." in out_rem
